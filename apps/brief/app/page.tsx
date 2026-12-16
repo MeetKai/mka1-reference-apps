@@ -20,7 +20,12 @@ export default async function Home({ searchParams }: Props) {
   const session = readCookie(jar, SESSION_COOKIE, Session, config);
   if (session) {
     return (
-      <Workspace user={session.user} organization={session.organization} team={session.team} />
+      <Workspace
+        sessionId={session.id}
+        user={session.user}
+        organization={session.organization}
+        team={session.team}
+      />
     );
   }
   const { notice } = await searchParams;

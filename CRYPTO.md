@@ -22,6 +22,7 @@ This repository contains three reference applications (`apps/ticket-triage`, `ap
 | `apps/ticket-triage/workflow.py:81` | `X-On-Behalf-Of` demo identity (`triage-demo-<uuid4>`) | `uuid.uuid4()` |
 | `apps/csv-analyst/workflow.py:119` | `X-On-Behalf-Of` demo identity (`csv-demo-<uuid4>`) | `uuid.uuid4()` |
 | `apps/csv-analyst/app.py:130` | In-process job id | `uuid.uuid4()` |
+| `apps/brief/lib/handlers.ts` (`finishLogin`) | Per-sign-in session id that lets a page prove which session it shows | `randomBytes(16)` (`node:crypto`) |
 
 ## Dependencies that perform cryptography
 

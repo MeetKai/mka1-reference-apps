@@ -1,8 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import type { SDK } from "@meetkai/mka1";
 import type { Config } from "./config";
-import { MAX_TEXT_LENGTH, MIN_TEXT_LENGTH } from "./contract";
+import { MAX_TEXT_LENGTH, MIN_TEXT_LENGTH, SESSION_HEADER } from "./contract";
 import {
   ApiFailure,
   createClient,
@@ -37,7 +38,6 @@ import {
 
 export type Deps = { config: Config; fetch: Fetcher; now: () => number };
 
-const LOGIN_PATH = "/api/auth";
 const LOGIN_SECONDS = 10 * 60;
 // Refresh a little early so a token does not expire between Brief and the gateway.
 const REFRESH_MARGIN_MS = 30_000;
@@ -45,6 +45,7 @@ const REFRESH_MARGIN_MS = 30_000;
 const STATUS = {
   expired: 401,
   unavailable: 401,
+  stale: 409,
   forbidden: 403,
   rate_limited: 429,
   rejected: 422,
@@ -84,10 +85,7 @@ export async function login(request: NextRequest, deps: Deps) {
     return home(deps, "upstream");
   }
   const response = NextResponse.redirect(target, 303);
-  writeCookie(response, request.cookies, LOGIN_COOKIE, pending, deps.config, {
-    maxAge: LOGIN_SECONDS,
-    path: LOGIN_PATH,
-  });
+  writeCookie(response, request.cookies, LOGIN_COOKIE, pending, deps.config, LOGIN_SECONDS);
   return response;
 }
 
@@ -95,7 +93,7 @@ export async function callback(request: NextRequest, deps: Deps) {
   const pending = readCookie(request.cookies, LOGIN_COOKIE, PendingLogin, deps.config);
   const outcome = readCallback(request.nextUrl.searchParams, pending, deps.config.issuer);
   const response = await finishLogin(outcome, request, deps);
-  clearCookie(response, request.cookies, LOGIN_COOKIE, LOGIN_PATH);
+  clearCookie(response, request.cookies, LOGIN_COOKIE, deps.config);
   return response;
 }
 
@@ -120,15 +118,21 @@ async function finishLogin(outcome: CallbackOutcome, request: NextRequest, deps:
       createClient(config.apiUrl, tokens.access_token, deps.fetch),
     );
     const session: Session = {
+      id: randomBytes(16).toString("base64url"),
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token ?? null,
       expiresAt: deps.now() + tokens.expires_in * 1000,
       ...identity,
     };
     const response = home(deps);
-    writeCookie(response, request.cookies, SESSION_COOKIE, session, config, {
-      maxAge: tokens.refresh_expires_in ?? tokens.expires_in,
-    });
+    writeCookie(
+      response,
+      request.cookies,
+      SESSION_COOKIE,
+      session,
+      config,
+      tokens.refresh_expires_in ?? tokens.expires_in,
+    );
     return response;
   } catch (cause) {
     if (cause instanceof OAuthRefused) {
@@ -155,7 +159,7 @@ export async function logout(request: NextRequest, deps: Deps) {
     });
   }
   const response = home(deps, "signed_out");
-  clearCookie(response, request.cookies, SESSION_COOKIE);
+  clearCookie(response, request.cookies, SESSION_COOKIE, deps.config);
   return response;
 }
 
@@ -166,8 +170,14 @@ export async function logout(request: NextRequest, deps: Deps) {
  */
 async function withSession<T>(request: NextRequest, deps: Deps, work: (sdk: SDK) => Promise<T>) {
   const { config } = deps;
+  if (crossSite(request, config))
+    return failure("forbidden", "Cross-site requests are not allowed.");
   const stored = readCookie(request.cookies, SESSION_COOKIE, Session, config);
   if (!stored) return failure("expired", "Sign in to continue.");
+  // A tab opened before someone signed in again would otherwise act as the new account.
+  if (request.headers.get(SESSION_HEADER) !== stored.id) {
+    return failure("stale", "You signed in again in another tab. Reload this page.");
+  }
   let session = stored;
   let rotated: { session: Session; maxAge: number } | null = null;
   let response: NextResponse;
@@ -196,14 +206,13 @@ async function withSession<T>(request: NextRequest, deps: Deps, work: (sdk: SDK)
     console.warn("MKA1 request failed:", failed.reason);
     response = failure(failed.reason, failed.message);
     if (failed.reason === "expired" || failed.reason === "unavailable") {
-      clearCookie(response, request.cookies, SESSION_COOKIE);
+      clearCookie(response, request.cookies, SESSION_COOKIE, config);
       return response;
     }
   }
-  if (rotated)
-    writeCookie(response, request.cookies, SESSION_COOKIE, rotated.session, config, {
-      maxAge: rotated.maxAge,
-    });
+  if (rotated) {
+    writeCookie(response, request.cookies, SESSION_COOKIE, rotated.session, config, rotated.maxAge);
+  }
   return response;
 }
 
@@ -221,8 +230,6 @@ const SummarizeInput = z.object({
 });
 
 export async function summarize(request: NextRequest, deps: Deps) {
-  if (crossSite(request, deps.config))
-    return failure("forbidden", "Cross-site requests are not allowed.");
   const input = SummarizeInput.safeParse(await request.json().catch(() => null));
   if (!input.success) {
     return failure(

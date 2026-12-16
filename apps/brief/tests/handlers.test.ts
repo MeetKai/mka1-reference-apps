@@ -36,6 +36,7 @@ function deps(fetcher: Fetcher): Deps {
 
 function signedIn(overrides: Partial<Session> = {}) {
   const session: Session = {
+    id: "session-1",
     accessToken: "access-1",
     refreshToken: "refresh-1",
     expiresAt: NOW + 300_000,
@@ -45,7 +46,7 @@ function signedIn(overrides: Partial<Session> = {}) {
     ...overrides,
   };
   const response = NextResponse.json({});
-  writeCookie(response, appRequest("/").cookies, SESSION_COOKIE, session, config, { maxAge: 60 });
+  writeCookie(response, appRequest("/").cookies, SESSION_COOKIE, session, config, 60);
   return cookieHeader(response);
 }
 
@@ -74,6 +75,17 @@ async function startLogin() {
 
 type SummarizeBody = { model?: string; text?: string };
 
+/** A same-origin POST from the page rendered for session-1, as the browser sends it. */
+function apiRequest(path: string, cookie: string, body: SummarizeBody = {}) {
+  return appRequest(path, {
+    method: "POST",
+    cookie,
+    origin: config.appUrl,
+    session: "session-1",
+    body: JSON.stringify(body),
+  });
+}
+
 function summarizeRequest(
   cookie: string,
   body: SummarizeBody = {
@@ -81,12 +93,7 @@ function summarizeRequest(
     text: "Notes: launch moves to May. Sam emails the vendor.",
   },
 ) {
-  return appRequest("/api/summarize", {
-    method: "POST",
-    cookie,
-    origin: config.appUrl,
-    body: JSON.stringify(body),
-  });
+  return apiRequest("/api/summarize", cookie, body);
 }
 
 describe("sign-in", () => {
@@ -98,9 +105,10 @@ describe("sign-in", () => {
     );
     expect(result.status).toBe(303);
     expect(result.headers.get("location")).toStartWith(discovery.authorization_endpoint);
-    expect(result.cookies.get(`${LOGIN_COOKIE}.0`)).toMatchObject({
+    expect(result.cookies.get(`__Host-${LOGIN_COOKIE}.0`)).toMatchObject({
       httpOnly: true,
-      path: "/api/auth",
+      secure: true,
+      path: "/",
       maxAge: 600,
     });
   });
@@ -132,8 +140,9 @@ describe("sign-in", () => {
     );
     expect(result.status).toBe(303);
     expect(result.headers.get("location")).toBe("https://brief.test/");
-    expect(result.cookies.get(`${LOGIN_COOKIE}.0`)?.maxAge).toBe(0);
+    expect(result.cookies.get(`__Host-${LOGIN_COOKIE}.0`)?.maxAge).toBe(0);
     expect(sessionAfter(result, cookie)).toEqual({
+      id: expect.any(String),
       accessToken: "access-1",
       refreshToken: "refresh-1",
       expiresAt: NOW + 300_000,
@@ -193,6 +202,17 @@ describe("sign-in", () => {
     expect(notice(result)).toBe(expected);
     expect(sessionAfter(result, cookie)).toBeNull();
   });
+
+  test("still clear the session when MKA1 answers the revocation with an error", async () => {
+    const cookie = signedIn();
+    const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
+    const result = await logout(
+      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
+      deps(fetcher),
+    );
+    expect(notice(result)).toBe("signed_out");
+    expect(sessionAfter(result, cookie)).toBeNull();
+  });
 });
 
 describe("sign-out", () => {
@@ -224,6 +244,17 @@ describe("sign-out", () => {
     );
     expect(sessionAfter(result, cookie)).toBeNull();
   });
+
+  test("still clear the session when MKA1 answers the revocation with an error", async () => {
+    const cookie = signedIn();
+    const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
+    const result = await logout(
+      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
+      deps(fetcher),
+    );
+    expect(notice(result)).toBe("signed_out");
+    expect(sessionAfter(result, cookie)).toBeNull();
+  });
 });
 
 describe("models", () => {
@@ -240,7 +271,7 @@ describe("models", () => {
           ],
         }),
     });
-    const result = await models(appRequest("/api/models", { cookie: signedIn() }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", signedIn()), deps(fetcher));
     expect(await result.json()).toEqual({ models: ["a-model", "z-model"] });
     expect(calls[0]?.headers.get("authorization")).toBe("Bearer access-1");
     expect(calls[0]?.headers.get("x-on-behalf-of")).toBeNull();
@@ -248,7 +279,7 @@ describe("models", () => {
 
   test("ask to sign in when there is no session", async () => {
     const { fetcher, calls } = fakeFetch({});
-    const result = await models(appRequest("/api/models"), deps(fetcher));
+    const result = await models(apiRequest("/api/models", ""), deps(fetcher));
     expect(result.status).toBe(401);
     expect(await result.json()).toEqual({
       error: { reason: "expired", message: "Sign in to continue." },
@@ -263,7 +294,7 @@ describe("models", () => {
       [TOKEN]: () => json(tokens("access-2", "refresh-2")),
       [MODELS]: () => json({ object: "list", data: [model("a-model")] }),
     });
-    const result = await models(appRequest("/api/models", { cookie }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", cookie), deps(fetcher));
     expect(result.status).toBe(200);
     const refresh = calls.find((call) => call.url === discovery.token_endpoint);
     expect(Object.fromEntries(new URLSearchParams(await refresh?.text()))).toEqual({
@@ -286,7 +317,7 @@ describe("models", () => {
       [TOKEN]: () => json(tokens("access-2", "refresh-2")),
       [MODELS]: () => json({ error: "boom" }, 500),
     });
-    const result = await models(appRequest("/api/models", { cookie }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", cookie), deps(fetcher));
     expect(result.status).toBe(502);
     expect(sessionAfter(result, cookie)?.refreshToken).toBe("refresh-2");
   });
@@ -297,7 +328,7 @@ describe("models", () => {
       ...oauthRoutes,
       [TOKEN]: () => json({ error: "invalid_grant" }, 400),
     });
-    const result = await models(appRequest("/api/models", { cookie }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", cookie), deps(fetcher));
     expect(result.status).toBe(401);
     expect((await result.json()).error.reason).toBe("expired");
     expect(sessionAfter(result, cookie)).toBeNull();
@@ -313,7 +344,7 @@ describe("models", () => {
   ])("map a gateway %i %j to %s", async (status, body, reason, keepsSession) => {
     const cookie = signedIn();
     const { fetcher } = fakeFetch({ [MODELS]: () => json(body, status) });
-    const result = await models(appRequest("/api/models", { cookie }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", cookie), deps(fetcher));
     expect((await result.json()).error.reason).toBe(reason);
     expect(sessionAfter(result, cookie) !== null).toBe(keepsSession);
   });
@@ -322,7 +353,7 @@ describe("models", () => {
     const { fetcher } = fakeFetch({
       [MODELS]: () => Promise.reject(new Error("ECONNRESET at 10.0.0.1")),
     });
-    const result = await models(appRequest("/api/models", { cookie: signedIn() }), deps(fetcher));
+    const result = await models(apiRequest("/api/models", signedIn()), deps(fetcher));
     expect(result.status).toBe(502);
     expect(JSON.stringify(await result.json())).not.toContain("10.0.0.1");
   });
@@ -361,7 +392,7 @@ describe("summarize", () => {
     ],
     [
       "an incomplete response",
-      responseBody([{ type: "output_text", text: "{" }], "incomplete"),
+      responseBody([{ type: "output_text", text: JSON.stringify(BRIEF) }], "incomplete"),
       "invalid_output",
     ],
   ])("reject %s", async (_name, body, reason) => {
@@ -391,15 +422,27 @@ describe("summarize", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("refuse a cross-site request", async () => {
+  test.each(["https://evil.test", "null"])("refuse a request from origin %s", async (origin) => {
     const { fetcher, calls } = fakeFetch({});
     const forged = appRequest("/api/summarize", {
       method: "POST",
       cookie: signedIn(),
-      origin: "https://evil.test",
+      origin,
+      session: "session-1",
       body: JSON.stringify({ model: "m", text: "x".repeat(40) }),
     });
     expect((await summarize(forged, deps(fetcher))).status).toBe(403);
+    expect((await models(forged, deps(fetcher))).status).toBe(403);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("ask a tab rendered for another session to reload instead of acting as this one", async () => {
+    const cookie = signedIn({ id: "session-2" });
+    const { fetcher, calls } = fakeFetch({});
+    const result = await summarize(summarizeRequest(cookie), deps(fetcher));
+    expect(result.status).toBe(409);
+    expect((await result.json()).error.reason).toBe("stale");
+    expect(sessionAfter(result, cookie)?.id).toBe("session-2");
     expect(calls).toHaveLength(0);
   });
 
@@ -409,6 +452,17 @@ describe("summarize", () => {
     const result = await summarize(summarizeRequest(cookie), deps(fetcher));
     expect(result.status).toBe(401);
     expect((await result.json()).error.reason).toBe("unavailable");
+    expect(sessionAfter(result, cookie)).toBeNull();
+  });
+
+  test("still clear the session when MKA1 answers the revocation with an error", async () => {
+    const cookie = signedIn();
+    const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
+    const result = await logout(
+      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
+      deps(fetcher),
+    );
+    expect(notice(result)).toBe("signed_out");
     expect(sessionAfter(result, cookie)).toBeNull();
   });
 });

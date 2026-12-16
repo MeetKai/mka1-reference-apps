@@ -11,7 +11,8 @@ const config: NextConfig = {
             key: "Content-Security-Policy",
             value: "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
           },
-          { key: "Referrer-Policy", value: "no-referrer" },
+          // Not no-referrer: browsers then send `Origin: null` on form posts, which the CSRF check refuses.
+          { key: "Referrer-Policy", value: "same-origin" },
           { key: "X-Content-Type-Options", value: "nosniff" },
         ],
       },

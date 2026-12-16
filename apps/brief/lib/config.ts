@@ -5,12 +5,23 @@ const Value = z
   .trim()
   .min(1)
   .refine((value) => !value.includes("<"), "Replace the placeholder");
-const Origin = z.url({ protocol: /^https?$/ }).transform((url) => url.replace(/\/+$/, ""));
+const withoutSlash = (url: string) => url.replace(/\/+$/, "");
+const Https = z.url({ protocol: /^https$/ }).transform(withoutSlash);
+// Brief itself may run on plain HTTP only on this machine, for local development.
+const AppOrigin = z
+  .url({ protocol: /^https?$/ })
+  .refine(
+    (url) =>
+      url.startsWith("https://") ||
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname),
+    "Use HTTPS, or HTTP on localhost",
+  )
+  .transform(withoutSlash);
 
 const Env = z.object({
-  APP_URL: Origin,
-  MKA1_API_URL: Origin,
-  MKA1_ISSUER: Origin.optional(),
+  APP_URL: AppOrigin,
+  MKA1_API_URL: Https,
+  MKA1_ISSUER: Https.optional(),
   MKA1_CLIENT_ID: Value,
   MKA1_CLIENT_SECRET: Value,
   SESSION_SECRET: Value.pipe(z.string().min(32, "Use at least 32 characters")),
@@ -30,7 +41,10 @@ export type Config = {
 /** Missing or invalid settings, named so the deployer can fix them. */
 export class ConfigError extends Error {}
 
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
+/** Environment variables, as `process.env` provides them. */
+export type Environment = Readonly<Record<string, string | undefined>>;
+
+export function loadConfig(env: Environment): Config {
   const parsed = Env.safeParse(env);
   if (!parsed.success) {
     const names = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];

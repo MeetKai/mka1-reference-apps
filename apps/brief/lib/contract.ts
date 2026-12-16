@@ -23,5 +23,8 @@ export const ModelsBody = z.object({ models: z.array(z.string()) });
 export const BriefBody = z.object({ brief: Brief });
 export const ErrorBody = z.object({ error: z.object({ reason: z.string(), message: z.string() }) });
 
+/** Carries the session id the page was rendered with, so a stale tab cannot act as another account. */
+export const SESSION_HEADER = "x-brief-session";
+
 /** Failure reasons after which Brief has cleared the session and the person must sign in again. */
 export const SIGN_IN_AGAIN = new Set(["expired", "unavailable"]);

@@ -8,11 +8,13 @@ import {
   MAX_TEXT_LENGTH,
   MIN_TEXT_LENGTH,
   ModelsBody,
+  SESSION_HEADER,
   SIGN_IN_AGAIN,
   type Brief,
 } from "@/lib/contract";
 
 type Props = {
+  sessionId: string;
   user: { name: string; email: string };
   organization: { name: string };
   team: { name: string };
@@ -23,21 +25,33 @@ type Models =
   | { state: "ready"; ids: string[] }
   | { state: "failed"; message: string };
 
-/** Calls a Brief API route. Sends the person to sign in again when the server ended the session. */
-async function call<T>(url: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, cache: "no-store" });
-  const body = await response.json().catch(() => null);
+type ApiCall = { url: string; sessionId: string; body?: { model: string; text: string } };
+
+/**
+ * POSTs to a Brief API route as the session this page shows. Sends the person
+ * to sign in again when the server ended the session, and reloads a stale tab.
+ */
+async function call<T>({ url, sessionId, body }: ApiCall, schema: z.ZodType<T>): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", [SESSION_HEADER]: sessionId },
+    body: JSON.stringify(body ?? {}),
+    cache: "no-store",
+  });
+  const payload = await response.json().catch(() => null);
   if (response.ok) {
-    const parsed = schema.safeParse(body);
+    const parsed = schema.safeParse(payload);
     if (parsed.success) return parsed.data;
     throw new Error("Brief received an unexpected response. Try again.");
   }
-  const error = ErrorBody.safeParse(body).data?.error;
-  if (error && SIGN_IN_AGAIN.has(error.reason)) window.location.assign(`/?notice=${error.reason}`);
+  const error = ErrorBody.safeParse(payload).data?.error;
+  if (error?.reason === "stale") window.location.assign("/");
+  else if (error && SIGN_IN_AGAIN.has(error.reason))
+    window.location.assign(`/?notice=${error.reason}`);
   throw new Error(error?.message ?? "Something went wrong. Try again.");
 }
 
-export function Workspace({ user, organization, team }: Props) {
+export function Workspace({ sessionId, user, organization, team }: Props) {
   const [models, setModels] = useState<Models>({ state: "loading" });
   const [model, setModel] = useState("");
   const [text, setText] = useState("");
@@ -46,7 +60,7 @@ export function Workspace({ user, organization, team }: Props) {
   const [brief, setBrief] = useState<Brief | null>(null);
 
   useEffect(() => {
-    call("/api/models", ModelsBody)
+    call({ url: "/api/models", sessionId }, ModelsBody)
       .then(({ models: ids }) => {
         setModels({ state: "ready", ids });
         setModel((current) => current || (ids[0] ?? ""));
@@ -57,18 +71,17 @@ export function Workspace({ user, organization, team }: Props) {
           message: cause instanceof Error ? cause.message : "Try again.",
         }),
       );
-  }, []);
+  }, [sessionId]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const result = await call("/api/summarize", BriefBody, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, text }),
-      });
+      const result = await call(
+        { url: "/api/summarize", sessionId, body: { model, text } },
+        BriefBody,
+      );
       setBrief(result.brief);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Something went wrong. Try again.");

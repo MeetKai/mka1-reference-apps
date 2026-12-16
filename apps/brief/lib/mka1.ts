@@ -18,6 +18,7 @@ Return an empty list when there are no action items. Do not invent facts, people
 export type FailureReason =
   | "expired"
   | "unavailable"
+  | "stale"
   | "forbidden"
   | "rate_limited"
   | "rejected"
@@ -89,7 +90,7 @@ export function createClient(apiUrl: string, accessToken: string, fetcher: Fetch
     bearerAuth: accessToken,
     httpClient: new HTTPClient({ fetcher }),
     retryConfig: { strategy: "none" },
-    timeoutMs: 55_000,
+    timeoutMs: 45_000,
   });
 }
 

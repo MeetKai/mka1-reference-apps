@@ -171,10 +171,11 @@ export function cookieHeader(response: NextResponse, previous = ""): string {
 
 export function appRequest(
   path: string,
-  init: { method?: string; cookie?: string; origin?: string; body?: string } = {},
+  init: { method?: string; cookie?: string; origin?: string; session?: string; body?: string } = {},
 ) {
   const headers = new Headers();
   if (init.cookie) headers.set("cookie", init.cookie);
+  if (init.session) headers.set("x-brief-session", init.session);
   if (init.origin) headers.set("origin", init.origin);
   if (init.body) headers.set("content-type", "application/json");
   return new NextRequest(new URL(path, config.appUrl), {

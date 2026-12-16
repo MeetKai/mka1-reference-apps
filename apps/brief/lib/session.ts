@@ -12,6 +12,8 @@ const CHUNK_SIZE = 3800;
 const MAX_CHUNKS = 4;
 
 export const Session = z.object({
+  /** Random per sign-in, kept across refreshes. A page sends it back to prove it shows this session. */
+  id: z.string().min(1),
   accessToken: z.string().min(1),
   refreshToken: z.string().min(1).nullable(),
   /** Epoch milliseconds when the access token expires. */
@@ -28,8 +30,6 @@ export type PendingLogin = z.infer<typeof PendingLogin>;
 
 /** Read access to request cookies: NextRequest.cookies or next/headers cookies(). */
 export type CookieJar = { get(name: string): { value: string } | undefined };
-
-type CookieOptions = { maxAge: number; path?: string };
 
 function key(secret: string) {
   return createHash("sha256").update(secret).digest();
@@ -57,8 +57,12 @@ export function unseal(sealed: string, secret: string, name: string): string | n
   }
 }
 
-function chunkName(name: string, index: number) {
-  return `${name}.${index}`;
+/**
+ * Over HTTPS the cookies carry the `__Host-` prefix, so a sibling subdomain
+ * cannot plant one: the browser accepts them only with Secure, Path=/ and no Domain.
+ */
+function chunkName(name: string, index: number, config: Config) {
+  return `${config.secureCookies ? "__Host-" : ""}${name}.${index}`;
 }
 
 export function readCookie<T>(
@@ -69,7 +73,7 @@ export function readCookie<T>(
 ): T | null {
   let sealed = "";
   for (let index = 0; index < MAX_CHUNKS; index += 1) {
-    const chunk = jar.get(chunkName(name, index));
+    const chunk = jar.get(chunkName(name, index, config));
     if (!chunk) break;
     sealed += chunk.value;
   }
@@ -89,40 +93,36 @@ export function writeCookie<T>(
   name: string,
   value: T,
   config: Config,
-  options: CookieOptions,
+  maxAge: number,
 ) {
   const sealed = seal(JSON.stringify(value), config.sessionSecret, name);
   const count = Math.ceil(sealed.length / CHUNK_SIZE);
   if (count > MAX_CHUNKS) throw new Error(`${name} is too large for cookies`);
   for (let index = 0; index < count; index += 1) {
     response.cookies.set(
-      chunkName(name, index),
+      chunkName(name, index, config),
       sealed.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE),
-      {
-        httpOnly: true,
-        secure: config.secureCookies,
-        sameSite: "lax",
-        path: options.path ?? "/",
-        maxAge: options.maxAge,
-      },
+      { httpOnly: true, secure: config.secureCookies, sameSite: "lax", path: "/", maxAge },
     );
   }
-  clearChunks(response, jar, name, count, options.path);
+  clearChunks(response, jar, name, config, count);
 }
 
-export function clearCookie(response: NextResponse, jar: CookieJar, name: string, path?: string) {
-  clearChunks(response, jar, name, 0, path);
+export function clearCookie(response: NextResponse, jar: CookieJar, name: string, config: Config) {
+  clearChunks(response, jar, name, config, 0);
 }
 
 function clearChunks(
   response: NextResponse,
   jar: CookieJar,
   name: string,
+  config: Config,
   from: number,
-  path = "/",
 ) {
   for (let index = from; index < MAX_CHUNKS; index += 1) {
-    const chunk = chunkName(name, index);
-    if (jar.get(chunk)) response.cookies.set(chunk, "", { path, maxAge: 0 });
+    const chunk = chunkName(name, index, config);
+    if (jar.get(chunk)) {
+      response.cookies.set(chunk, "", { secure: config.secureCookies, path: "/", maxAge: 0 });
+    }
   }
 }

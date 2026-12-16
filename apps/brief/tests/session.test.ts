@@ -12,6 +12,7 @@ import {
 import { config, cookieHeader, appRequest } from "./fixtures";
 
 const session: Session = {
+  id: "session-1",
   // ML-DSA-65 access tokens are about 5 KB.
   accessToken: "a".repeat(5200),
   refreshToken: "refresh-1",
@@ -29,9 +30,7 @@ function store(value: Session, previous = "") {
     SESSION_COOKIE,
     value,
     config,
-    {
-      maxAge: 60,
-    },
+    60,
   );
   return response;
 }
@@ -68,21 +67,21 @@ describe("sealed cookies", () => {
   test("clear chunks a smaller session no longer uses", () => {
     const large = cookieHeader(store(session));
     const response = store({ ...session, accessToken: "short" }, large);
-    expect(response.cookies.get(`${SESSION_COOKIE}.1`)?.maxAge).toBe(0);
+    expect(response.cookies.get(`__Host-${SESSION_COOKIE}.1`)?.maxAge).toBe(0);
     const jar = appRequest("/", { cookie: cookieHeader(response, large) }).cookies;
     expect(readCookie(jar, SESSION_COOKIE, Session, config)?.accessToken).toBe("short");
   });
 
   test("ignore missing, garbled or wrongly shaped cookies", () => {
     expect(readCookie(appRequest("/").cookies, SESSION_COOKIE, Session, config)).toBeNull();
-    const garbled = appRequest("/", { cookie: `${SESSION_COOKIE}.0=not-a-sealed-value` });
+    const garbled = appRequest("/", { cookie: `__Host-${SESSION_COOKIE}.0=not-a-sealed-value` });
     expect(readCookie(garbled.cookies, SESSION_COOKIE, Session, config)).toBeNull();
     const incomplete = seal(
       JSON.stringify({ accessToken: "x" }),
       config.sessionSecret,
       SESSION_COOKIE,
     );
-    const jar = appRequest("/", { cookie: `${SESSION_COOKIE}.0=${incomplete}` }).cookies;
+    const jar = appRequest("/", { cookie: `__Host-${SESSION_COOKIE}.0=${incomplete}` }).cookies;
     expect(readCookie(jar, SESSION_COOKIE, Session, config)).toBeNull();
   });
 });

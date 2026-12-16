@@ -8,11 +8,12 @@ export const SCOPES = "openid profile email offline_access read:responses write:
 
 export type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+const HttpsUrl = z.url({ protocol: /^https$/ });
 const Discovery = z.object({
   issuer: z.string(),
-  authorization_endpoint: z.url(),
-  token_endpoint: z.url(),
-  revocation_endpoint: z.url(),
+  authorization_endpoint: HttpsUrl,
+  token_endpoint: HttpsUrl,
+  revocation_endpoint: HttpsUrl,
 });
 export type Discovery = z.infer<typeof Discovery>;
 
@@ -37,7 +38,8 @@ export class OAuthRefused extends Error {
   }
 }
 
-const TIMEOUT_MS = 15_000;
+// With the SDK timeout this keeps a refresh plus a model call inside the 60 s route limit.
+const TIMEOUT_MS = 10_000;
 const discovered = new Map<string, Discovery>();
 
 export async function discover(config: Config, fetcher: Fetcher): Promise<Discovery> {
@@ -162,8 +164,9 @@ export function refreshTokens(config: Config, fetcher: Fetcher, refreshToken: st
 /** Stops renewal. An access token already issued stays valid until it expires. */
 export async function revoke(config: Config, fetcher: Fetcher, refreshToken: string) {
   const { revocation_endpoint } = await discover(config, fetcher);
-  await post(revocation_endpoint, config, fetcher, {
+  const response = await post(revocation_endpoint, config, fetcher, {
     token: refreshToken,
     token_type_hint: "refresh_token",
   });
+  if (!response.ok) throw new Error(`Revocation failed with ${response.status}`);
 }

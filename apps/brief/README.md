@@ -9,9 +9,9 @@ Brief is a third-party-style OAuth app: one organization registers it in the MKA
 1. **Sign in with MKA1** posts to `/api/auth/login`. Brief creates a random `state` and an S256 PKCE verifier, stores them in an encrypted cookie for ten minutes and redirects to the authorization endpoint from the issuer's discovery document.
 2. The person signs in on the MKA1 console, picks a workspace and consents. MKA1 redirects to `/api/auth/callback`.
 3. Brief checks `state` and the `iss` parameter, then exchanges the code with the client secret (HTTP Basic) and the verifier.
-4. Brief reads the person's name, organization and team from `GET <issuer>/oauth2/context` (`sdk.auth.oauth.getContext`) and stores the tokens and identity in an encrypted, httpOnly session cookie. There is no database.
-5. Every API call (`sdk.llm.models.list`, `sdk.llm.responses.create`) sends the access token as the bearer credential. Brief has no API key. When the access token is about to expire, Brief uses the refresh token and saves the replacement before using the new access token.
-6. **Sign out** revokes the refresh token and clears the session.
+4. Brief reads the person's name, organization and team from `GET <issuer>/oauth2/context` (`sdk.auth.oauth.getContext`) and stores the tokens and identity in an encrypted, httpOnly session cookie (`__Host-` prefixed over HTTPS). There is no database.
+5. The page calls Brief's own `POST /api/models` and `POST /api/summarize`, which check the request's origin and the session the page was rendered for. They call MKA1 (`sdk.llm.models.list`, `sdk.llm.responses.create`) with the access token as the bearer credential. Brief has no API key. Starting 30 seconds before the access token expires, Brief uses the refresh token and saves the replacement in the same response.
+6. **Sign out** asks MKA1 to revoke the refresh token and clears the session. If MKA1 does not confirm the revocation, Brief still clears its session and logs a warning.
 
 The summary uses the Responses API with a strict JSON schema (`lib/mka1.ts`). Brief validates the result before showing it and rejects refusals, incomplete responses, invalid JSON and extra fields.
 
@@ -40,10 +40,12 @@ How refusals reach Brief, and what it shows:
 | Person cancels consent | Redirects with `error=access_denied` | "Sign-in was cancelled" |
 | App not active (testing, in review, suspended) or wrong client secret | Refuses the client: at authorize (an MKA1 error page, or a redirect with `invalid_client` or `unauthorized_client`) or at token exchange (`invalid_client`) | "MKA1 refused Brief's app credentials" |
 | Person's organization has not added the app | Approving on the console's consent page fails with "Your organization hasn't added this app"; the person stays there or cancels | "Sign-in was cancelled" if they cancel |
-| Access token expired and refresh refused, or session revoked | Token endpoint returns `invalid_grant`; gateway returns 401 | Clears the session: "Your session ended. Sign in again." |
-| Organization removes the app, or is suspended | Gateway returns 401 with `permission_denied` (or `organization_suspended`); refresh returns `invalid_grant` | Clears the session: "Brief isn't available to your organization" |
+| Refresh refused or failed (expired, revoked, app removed, or no answer) | Token endpoint returns `invalid_grant`, or the request fails | Clears the session: "Your session ended. Sign in again." Brief never retries a refresh token that may already be spent. |
+| Access token rejected | Gateway returns 401 | Clears the session: "Your session ended. Sign in again." |
+| Organization removes the app, or is suspended, while the access token is still valid | Gateway returns 401 with `permission_denied` (or `organization_suspended`) | Clears the session: "Brief isn't available to your organization" |
 | No text models enabled | Model list is empty | Asks the person to have an admin enable a model |
-| Gateway 403, 429 or 5xx, timeouts | — | A specific message; the session is kept |
+| Gateway 403, 429 or 5xx, or a gateway timeout | — | A specific message; the session is kept |
+| Someone signed in again in another tab | — | The older tab reloads instead of acting as the new session |
 
 ## Run locally
 
@@ -90,7 +92,7 @@ Use three organizations on staging: A registers Brief, B adds it, C does not. Ea
 5. **Org B adds it.** An org B owner or admin adds Brief from the app catalog. An org B member sees Brief on the console Home page, opens it, signs in, consents and summarizes.
 6. **Org C is refused.** An org C member signs in. Approving on the console consent page with their org C workspace fails with "Your organization hasn't added this app. Ask an organization admin to add it." If they cancel, Brief shows "Sign-in was cancelled".
 7. **Usage is attributed.** An org B admin opens **Admin → Usage**. Org B's requests from step 5 appear with Brief's client ID in the **App** breakdown. Org A's requests appear only in org A.
-8. **Removal cuts access.** Org B's admin removes Brief. Within five minutes of the member's last request, the member selects **Summarize** again (or reloads). Expect Brief to clear the session and show "Brief isn't available to your organization". If the access token had already expired, the refresh is refused first and Brief shows "Your session ended" instead. Signing in again stops at the consent page as in step 6.
+8. **Removal cuts access.** Org B's member summarizes once, then org B's admin removes Brief. Within about four minutes, the member selects **Summarize** again. Expect Brief to clear the session and show "Brief isn't available to your organization". Later than that, Brief refreshes first (it starts 30 seconds before the five-minute access token expires), the refresh is refused, and Brief shows "Your session ended" instead. Either way, signing in again stops at the consent page as in step 6.
 9. **Sign out.** In org A, select **Sign out**. Brief revokes the refresh token and returns to the sign-in screen.
 
 Also check: cancelling consent shows "Sign-in was cancelled", and an organization with no enabled text models shows the no-models message after sign-in.
@@ -118,4 +120,4 @@ Tests use no credentials and make no network calls. They cover PKCE, state and i
 
 ## Limits
 
-Text is limited to 20,000 characters and summaries to 20 action items. The summarize route allows 60 seconds. Brief keeps no notes or summaries; `store: false` asks MKA1 not to store the response. Signing out revokes the refresh token, but an access token already issued remains valid until it expires (at most five minutes). Two tabs refreshing the same session at the same moment can spend the refresh token twice; MKA1 then revokes it and the person signs in again.
+Text is limited to 20,000 characters and summaries to 20 action items. The summarize route allows 60 seconds: up to 10 seconds for a token refresh and 45 for the model. Brief keeps no notes or summaries; `store: false` asks MKA1 not to store the response. Signing out revokes the refresh token, but an access token already issued remains valid until it expires (at most five minutes). Two tabs refreshing the same session at the same moment can spend the refresh token twice; MKA1 then revokes it and the person signs in again. Serializing refreshes across tabs and serverless instances would need shared storage, which this app deliberately does not have.

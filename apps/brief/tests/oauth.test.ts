@@ -38,6 +38,15 @@ describe("PKCE and the authorization request", () => {
     });
   });
 
+  test("refuse discovered endpoints that are not HTTPS", async () => {
+    const other = { ...config, issuer: "https://plain.test/api/v1/authentication" };
+    const { fetcher } = fakeFetch({
+      [`GET ${other.issuer}/.well-known/openid-configuration`]: () =>
+        json({ ...discovery, issuer: other.issuer, token_endpoint: "http://plain.test/token" }),
+    });
+    expect(discover(other, fetcher)).rejects.toThrow();
+  });
+
   test("refuse a discovery document for another issuer", async () => {
     const other = { ...config, issuer: "https://elsewhere.test/api/v1/authentication" };
     const { fetcher } = fakeFetch({
