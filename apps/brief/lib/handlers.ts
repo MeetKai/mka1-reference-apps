@@ -206,7 +206,7 @@ async function withSession<T>(request: NextRequest, deps: Deps, work: (sdk: SDK)
     );
   } catch (cause) {
     const failed = toApiFailure(cause);
-    console.warn("MKA1 request failed:", failed.reason);
+    console.warn(`MKA1 request failed: ${failed.reason}`, failed.detail ?? "");
     response = failure(failed.reason, failed.message);
     if (failed.reason === "expired" || failed.reason === "unavailable") {
       clearCookie(response, request.cookies, SESSION_COOKIE, config);

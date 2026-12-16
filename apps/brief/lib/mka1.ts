@@ -27,11 +27,15 @@ export type FailureReason =
   | "invalid_output"
   | "upstream";
 
-/** A failure the browser may see: a reason it acts on and a message without upstream details. */
+/**
+ * A failure the browser may see: a reason it acts on and a message without
+ * upstream details. `detail` is for the server log only.
+ */
 export class ApiFailure extends Error {
   constructor(
     readonly reason: FailureReason,
     message: string,
+    readonly detail?: string,
   ) {
     super(message);
   }
@@ -52,6 +56,7 @@ export function toApiFailure(cause: unknown): ApiFailure {
     return new ApiFailure(
       "upstream",
       "MKA1 couldn't be reached or sent an unexpected response. Try again.",
+      cause instanceof Error ? cause.message : undefined,
     );
   let body: z.infer<typeof GatewayError> | undefined;
   try {
@@ -59,9 +64,14 @@ export function toApiFailure(cause: unknown): ApiFailure {
   } catch {
     body = undefined;
   }
-  switch (cause.statusCode) {
+  const failed = byStatus(cause.statusCode, body?.error);
+  return new ApiFailure(failed.reason, failed.message, `HTTP ${cause.statusCode}`);
+}
+
+function byStatus(status: number, error: string | undefined): ApiFailure {
+  switch (status) {
     case 401:
-      return REFUSED_USE.has(body?.error ?? "")
+      return REFUSED_USE.has(error ?? "")
         ? new ApiFailure("unavailable", "Brief is no longer available to your organization.")
         : new ApiFailure("expired", "Your session ended. Sign in again.");
     case 403:
@@ -145,6 +155,7 @@ export async function summarize(sdk: SDK, model: string, text: string): Promise<
     throw new ApiFailure(
       "invalid_output",
       "The model did not finish. Try again or choose another model.",
+      `status ${response.status}, ${response.incompleteDetails?.reason ?? "no reason given"}`,
     );
   }
   let output = "";
@@ -156,12 +167,24 @@ export async function summarize(sdk: SDK, model: string, text: string): Promise<
       if (part.type === "output_text") output += part.text;
     }
   }
-  try {
-    return Brief.parse(JSON.parse(output));
-  } catch {
-    throw new ApiFailure(
+  const invalid = (detail: string) =>
+    new ApiFailure(
       "invalid_output",
       "The model returned an invalid summary. Try another model.",
+      detail,
     );
+  let json: unknown;
+  try {
+    json = JSON.parse(output);
+  } catch {
+    throw invalid(`output is not JSON (${output.length} characters)`);
   }
+  const brief = Brief.safeParse(json);
+  if (!brief.success) {
+    const issues = brief.error.issues.map(
+      (issue) => `${issue.path.join(".") || "output"}: ${issue.message}`,
+    );
+    throw invalid(`output breaks the schema: ${issues.join("; ")}`);
+  }
+  return brief.data;
 }

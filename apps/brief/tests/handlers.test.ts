@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { NextResponse } from "next/server";
 import { callback, login, logout, models, summarize, type Deps } from "@/lib/handlers";
 import type { Fetcher } from "@/lib/oauth";
@@ -376,27 +376,38 @@ describe("summarize", () => {
   });
 
   test.each([
-    ["a refusal", responseBody([{ type: "refusal", refusal: "No." }]), "refused"],
-    ["invalid JSON", responseBody([{ type: "output_text", text: "not json" }]), "invalid_output"],
+    ["a refusal", responseBody([{ type: "refusal", refusal: "No." }]), "refused", ""],
+    [
+      "invalid JSON",
+      responseBody([{ type: "output_text", text: "not json" }]),
+      "invalid_output",
+      "output is not JSON (8 characters)",
+    ],
     [
       "extra fields",
       responseBody([{ type: "output_text", text: JSON.stringify({ ...BRIEF, extra: 1 }) }]),
       "invalid_output",
+      "output breaks the schema: output:",
     ],
     [
       "a blank summary",
       responseBody([{ type: "output_text", text: JSON.stringify({ ...BRIEF, summary: " " }) }]),
       "invalid_output",
+      "output breaks the schema: summary:",
     ],
     [
       "an incomplete response",
       responseBody([{ type: "output_text", text: JSON.stringify(BRIEF) }], "incomplete"),
       "invalid_output",
+      "status incomplete",
     ],
-  ])("reject %s", async (_name, body, reason) => {
+  ])("reject %s and log why", async (_name, body, reason, detail) => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     const { fetcher } = fakeFetch({ [RESPONSES]: () => json(body) });
     const result = await summarize(summarizeRequest(signedIn()), deps(fetcher));
     expect((await result.json()).error.reason).toBe(reason);
+    expect(warn.mock.calls.at(-1)?.join(" ")).toContain(detail);
+    warn.mockRestore();
   });
 
   test("validate input before calling MKA1", async () => {
