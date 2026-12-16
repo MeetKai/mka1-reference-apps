@@ -171,7 +171,14 @@ export function cookieHeader(response: NextResponse, previous = ""): string {
 
 export function appRequest(
   path: string,
-  init: { method?: string; cookie?: string; origin?: string; session?: string; body?: string } = {},
+  init: {
+    method?: string;
+    cookie?: string;
+    origin?: string;
+    session?: string;
+    body?: string;
+    form?: Record<string, string>;
+  } = {},
 ) {
   const headers = new Headers();
   if (init.cookie) headers.set("cookie", init.cookie);
@@ -181,6 +188,6 @@ export function appRequest(
   return new NextRequest(new URL(path, config.appUrl), {
     method: init.method ?? "GET",
     headers,
-    body: init.body,
+    body: init.form ? new URLSearchParams(init.form) : init.body,
   });
 }

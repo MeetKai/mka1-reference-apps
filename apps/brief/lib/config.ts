@@ -5,18 +5,20 @@ const Value = z
   .trim()
   .min(1)
   .refine((value) => !value.includes("<"), "Replace the placeholder");
-const withoutSlash = (url: string) => url.replace(/\/+$/, "");
-const Https = z.url({ protocol: /^https$/ }).transform(withoutSlash);
+// Parsed URLs, so scheme and host are lowercase and comparisons with discovery hold.
+const Https = z
+  .url({ protocol: /^https$/ })
+  .transform((url) => new URL(url).href.replace(/\/+$/, ""));
 // Brief itself may run on plain HTTP only on this machine, for local development.
 const AppOrigin = z
   .url({ protocol: /^https?$/ })
+  .transform((url) => new URL(url))
   .refine(
     (url) =>
-      url.startsWith("https://") ||
-      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname),
+      url.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname),
     "Use HTTPS, or HTTP on localhost",
   )
-  .transform(withoutSlash);
+  .transform((url) => url.origin);
 
 const Env = z.object({
   APP_URL: AppOrigin,

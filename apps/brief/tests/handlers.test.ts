@@ -202,18 +202,16 @@ describe("sign-in", () => {
     expect(notice(result)).toBe(expected);
     expect(sessionAfter(result, cookie)).toBeNull();
   });
-
-  test("still clear the session when MKA1 answers the revocation with an error", async () => {
-    const cookie = signedIn();
-    const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
-    const result = await logout(
-      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
-      deps(fetcher),
-    );
-    expect(notice(result)).toBe("signed_out");
-    expect(sessionAfter(result, cookie)).toBeNull();
-  });
 });
+
+function signOutRequest(cookie: string, session = "session-1") {
+  return appRequest("/api/auth/logout", {
+    method: "POST",
+    cookie,
+    origin: config.appUrl,
+    form: { session },
+  });
+}
 
 describe("sign-out", () => {
   test("revoke the refresh token and clear the session", async () => {
@@ -222,10 +220,7 @@ describe("sign-out", () => {
       ...oauthRoutes,
       [REVOKE]: () => new Response(null, { status: 200 }),
     });
-    const result = await logout(
-      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
-      deps(fetcher),
-    );
+    const result = await logout(signOutRequest(cookie), deps(fetcher));
     expect(notice(result)).toBe("signed_out");
     expect(sessionAfter(result, cookie)).toBeNull();
     const revoked = calls.find((call) => call.url === discovery.revocation_endpoint);
@@ -238,22 +233,25 @@ describe("sign-out", () => {
       ...oauthRoutes,
       [REVOKE]: () => Promise.reject(new Error("offline")),
     });
-    const result = await logout(
-      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
-      deps(fetcher),
-    );
+    const result = await logout(signOutRequest(cookie), deps(fetcher));
     expect(sessionAfter(result, cookie)).toBeNull();
   });
 
   test("still clear the session when MKA1 answers the revocation with an error", async () => {
     const cookie = signedIn();
     const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
-    const result = await logout(
-      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
-      deps(fetcher),
-    );
+    const result = await logout(signOutRequest(cookie), deps(fetcher));
     expect(notice(result)).toBe("signed_out");
     expect(sessionAfter(result, cookie)).toBeNull();
+  });
+
+  test("leave a newer session alone when an older tab signs out", async () => {
+    const cookie = signedIn();
+    const { fetcher, calls } = fakeFetch(oauthRoutes);
+    const result = await logout(signOutRequest(cookie, "session-0"), deps(fetcher));
+    expect(notice(result)).toBeNull();
+    expect(result.headers.get("set-cookie")).toBeNull();
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -452,17 +450,6 @@ describe("summarize", () => {
     const result = await summarize(summarizeRequest(cookie), deps(fetcher));
     expect(result.status).toBe(401);
     expect((await result.json()).error.reason).toBe("unavailable");
-    expect(sessionAfter(result, cookie)).toBeNull();
-  });
-
-  test("still clear the session when MKA1 answers the revocation with an error", async () => {
-    const cookie = signedIn();
-    const { fetcher } = fakeFetch({ ...oauthRoutes, [REVOKE]: () => json({ error: "down" }, 503) });
-    const result = await logout(
-      appRequest("/api/auth/logout", { method: "POST", cookie, origin: config.appUrl }),
-      deps(fetcher),
-    );
-    expect(notice(result)).toBe("signed_out");
     expect(sessionAfter(result, cookie)).toBeNull();
   });
 });

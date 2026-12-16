@@ -20,6 +20,19 @@ describe("configuration", () => {
     });
   });
 
+  test("normalize URLs written in capitals", () => {
+    const loaded = loadConfig({
+      ...env,
+      APP_URL: "HTTPS://Brief.Example.com/",
+      MKA1_API_URL: "HTTPS://APIGW-Staging.mka1.com/",
+    });
+    expect(loaded).toMatchObject({
+      appUrl: "https://brief.example.com",
+      apiUrl: "https://apigw-staging.mka1.com",
+      secureCookies: true,
+    });
+  });
+
   test("allow plain HTTP for Brief only on this machine", () => {
     expect(loadConfig({ ...env, APP_URL: "http://localhost:3000" }).secureCookies).toBe(false);
     expect(() => loadConfig({ ...env, APP_URL: "http://brief.example.com" })).toThrow(ConfigError);

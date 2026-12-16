@@ -38,16 +38,19 @@ export class OAuthRefused extends Error {
   }
 }
 
-// With the SDK timeout this keeps a refresh plus a model call inside the 60 s route limit.
+// One deadline covers discovery and the token request, so a refresh plus the
+// SDK's model timeout stays inside the 60 s route limit.
 const TIMEOUT_MS = 10_000;
 const discovered = new Map<string, Discovery>();
 
-export async function discover(config: Config, fetcher: Fetcher): Promise<Discovery> {
+export async function discover(
+  config: Config,
+  fetcher: Fetcher,
+  signal = AbortSignal.timeout(TIMEOUT_MS),
+): Promise<Discovery> {
   const known = discovered.get(config.issuer);
   if (known) return known;
-  const response = await fetcher(`${config.issuer}/.well-known/openid-configuration`, {
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  const response = await fetcher(`${config.issuer}/.well-known/openid-configuration`, { signal });
   if (!response.ok) throw new Error(`Discovery failed with ${response.status}`);
   const document = Discovery.parse(await response.json());
   if (document.issuer !== config.issuer)
@@ -109,7 +112,13 @@ function basicAuth(config: Config) {
   return `Basic ${Buffer.from(pair).toString("base64")}`;
 }
 
-async function post(url: string, config: Config, fetcher: Fetcher, form: Record<string, string>) {
+async function post(
+  url: string,
+  config: Config,
+  fetcher: Fetcher,
+  form: Record<string, string>,
+  signal: AbortSignal,
+) {
   return fetcher(url, {
     method: "POST",
     headers: {
@@ -119,7 +128,7 @@ async function post(url: string, config: Config, fetcher: Fetcher, form: Record<
     },
     body: new URLSearchParams(form),
     cache: "no-store",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal,
   });
 }
 
@@ -128,11 +137,15 @@ async function requestTokens(
   fetcher: Fetcher,
   form: Record<string, string>,
 ): Promise<Tokens> {
-  const { token_endpoint } = await discover(config, fetcher);
-  const response = await post(token_endpoint, config, fetcher, {
-    ...form,
-    resource: config.issuer,
-  });
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const { token_endpoint } = await discover(config, fetcher, signal);
+  const response = await post(
+    token_endpoint,
+    config,
+    fetcher,
+    { ...form, resource: config.issuer },
+    signal,
+  );
   const body = await response.json().catch(() => null);
   if (response.status >= 400 && response.status < 500) {
     throw new OAuthRefused(
@@ -163,10 +176,14 @@ export function refreshTokens(config: Config, fetcher: Fetcher, refreshToken: st
 
 /** Stops renewal. An access token already issued stays valid until it expires. */
 export async function revoke(config: Config, fetcher: Fetcher, refreshToken: string) {
-  const { revocation_endpoint } = await discover(config, fetcher);
-  const response = await post(revocation_endpoint, config, fetcher, {
-    token: refreshToken,
-    token_type_hint: "refresh_token",
-  });
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const { revocation_endpoint } = await discover(config, fetcher, signal);
+  const response = await post(
+    revocation_endpoint,
+    config,
+    fetcher,
+    { token: refreshToken, token_type_hint: "refresh_token" },
+    signal,
+  );
   if (!response.ok) throw new Error(`Revocation failed with ${response.status}`);
 }

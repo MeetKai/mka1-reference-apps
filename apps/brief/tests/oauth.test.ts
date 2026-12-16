@@ -7,6 +7,7 @@ import {
   discover,
   exchangeCode,
   readCallback,
+  revoke,
 } from "@/lib/oauth";
 import { ISSUER, config, discovery, fakeFetch, json, oauthRoutes, tokens } from "./fixtures";
 
@@ -122,5 +123,13 @@ describe("the token endpoint", () => {
     );
     expect(refusal).toBeInstanceOf(OAuthRefused);
     expect(refusal).toMatchObject({ status: 400, error: "invalid_grant" });
+  });
+
+  test("report a failed revocation", async () => {
+    const { fetcher } = fakeFetch({
+      ...oauthRoutes,
+      [`POST ${discovery.revocation_endpoint}`]: () => json({ error: "down" }, 503),
+    });
+    await expect(revoke(config, fetcher, "refresh-1")).rejects.toThrow("503");
   });
 });

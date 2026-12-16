@@ -153,6 +153,9 @@ export async function logout(request: NextRequest, deps: Deps) {
   if (crossSite(request, deps.config))
     return failure("forbidden", "Cross-site requests are not allowed.");
   const session = readCookie(request.cookies, SESSION_COOKIE, Session, deps.config);
+  const form = await request.formData().catch(() => null);
+  // A tab left from an earlier sign-in must not sign out the account that replaced it.
+  if (session && form?.get("session") !== session.id) return home(deps);
   if (session?.refreshToken) {
     await revoke(deps.config, deps.fetch, session.refreshToken).catch(() => {
       console.warn("Refresh token revocation failed");
@@ -230,6 +233,8 @@ const SummarizeInput = z.object({
 });
 
 export async function summarize(request: NextRequest, deps: Deps) {
+  if (crossSite(request, deps.config))
+    return failure("forbidden", "Cross-site requests are not allowed.");
   const input = SummarizeInput.safeParse(await request.json().catch(() => null));
   if (!input.success) {
     return failure(

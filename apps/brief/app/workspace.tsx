@@ -111,6 +111,7 @@ export function Workspace({ sessionId, user, organization, team }: Props) {
             </p>
           </div>
           <form action="/api/auth/logout" method="post">
+            <input type="hidden" name="session" value={sessionId} />
             <button
               type="submit"
               className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
